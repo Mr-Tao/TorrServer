@@ -29,6 +29,14 @@ func NewMemPiece(p *Piece) *MemPiece {
 	return &MemPiece{piece: p}
 }
 
+// The storage pointer and its pool are immutable after cache creation.
+func (p *MemPiece) segmentPool() *segmentPool {
+	if s := p.piece.cache.storage; s != nil {
+		return s.pool
+	}
+	return nil
+}
+
 func (p *MemPiece) WriteAt(b []byte, off int64) (n int, err error) {
 	length := p.piece.cache.pieceLength
 
@@ -64,7 +72,7 @@ func (p *MemPiece) WriteAt(b []byte, off int64) (n int, err error) {
 				segLength = remaining
 			}
 
-			seg = make([]byte, int(segLength))
+			seg = p.segmentPool().get(segLength)
 			p.segments[idx] = seg
 			p.bytes += int64(cap(seg))
 		}
@@ -163,7 +171,11 @@ func (p *MemPiece) Release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	segments := p.segments
 	p.segments = nil
+	for _, seg := range segments {
+		p.segmentPool().put(seg, &p.piece.cache.isClosed)
+	}
 	p.written = nil
 	p.bytes = 0
 	p.lastCleanupBytes = 0
@@ -237,6 +249,7 @@ func (p *MemPiece) discardSegmentWith(
 		if seg, ok := p.segments[index]; ok {
 			delete(p.segments, index)
 			p.bytes -= int64(cap(seg))
+			p.segmentPool().put(seg, &p.piece.cache.isClosed)
 
 			// The torrent engine invalidates this segment's chunks
 			// before invoking the callback. Subtract only the bytes

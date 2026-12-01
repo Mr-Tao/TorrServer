@@ -73,6 +73,232 @@ jobs:
         run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor ./torr -count=1 -timeout=5m
       - name: Race detector
         run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+      - name: Pool-enabled storage tests and race detector
+        env:
+          TS_BLOCK_POOL: '1'
+        run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+      - name: Pool allocation benchmark (AMD64)
+        run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor -run '^
+
+  armv7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Validate source revision
+        working-directory: .
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: torrserver-cachefix
+          persist-credentials: false
+      - name: Validate engine revision
+        run: |
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: Mr-Tao/torrent
+          ref: ${{ env.ENGINE_SHA }}
+          path: torrent-streaming
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Record source versions
+        run: |
+          git -C .. rev-parse HEAD
+          test "$(git -C .. rev-parse HEAD)" = "$SOURCE_SHA"
+          git -C ../../torrent-streaming rev-parse HEAD
+          test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
+          go version
+          go list -mod=readonly -m -json github.com/anacrolix/torrent
+      - name: Cross-build ARMv7 using Debian Bullseye (GLIBC 2.31)
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          docker pull debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          docker image inspect --format '{{join .RepoDigests " "}}' debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          {
+            printf 'TorrServer: %s\n' "$(git -C .. rev-parse HEAD)"
+            printf 'torrent: %s\n' "$ENGINE_SHA"
+          } >> "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -w /src/torrserver-cachefix/server \
+            -e GOTOOLCHAIN=local -e GOOS=linux -e GOARCH=arm -e GOARM=7 \
+            -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
+              printf "%s\n" "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20260701T000000Z/ bullseye main" > /etc/apt/sources.list
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 update
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+              export PATH=/opt/go/bin:$PATH
+              go build -mod=readonly -buildvcs=false -trimpath -tags=nosqlite -o /src/dist/TorrServer-linux-armv7-cachefix-openssl ./cmd
+              go test -mod=readonly -buildvcs=false -tags=nosqlite -c -o /src/dist/torrstor-arm.test ./torr/storage/torrstor
+              { go version; "$CC" --version; dpkg-query -W; cat /etc/apt/sources.list; } >> /src/dist/BUILD-INFO.txt
+            '
+          cd "$GITHUB_WORKSPACE/dist"
+          for binary in TorrServer-linux-armv7-cachefix-openssl torrstor-arm.test; do
+          file "$binary"
+          readelf -h -A -d -V "$binary"
+          highest=$(readelf -V "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
+          test -n "$highest"
+          test "$(printf '%s\n' "$highest" GLIBC_2.31 | sort -V | tail -1)" = GLIBC_2.31
+          printf 'Maximum GLIBC: %s\n' "$highest" | tee -a BUILD-INFO.txt
+          done
+          sha256sum TorrServer-linux-armv7-cachefix-openssl torrstor-arm.test > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: torrserver-armv7-bullseye
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  armv7-native:
+    needs: armv7
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: torrserver-armv7-bullseye
+          path: dist
+      - name: Require ARM64 host and disable binfmt emulation
+        shell: bash
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          echo 0 | sudo tee /proc/sys/fs/binfmt_misc/status
+          test "$(cat /proc/sys/fs/binfmt_misc/status)" = disabled
+      - name: Verify native ARM32 binary startup
+        shell: bash
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          chmod +x TorrServer-linux-armv7-cachefix-openssl torrstor-arm.test
+          docker run --rm --platform linux/arm/v7 -v "$PWD:/dist:ro" debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
+            test "$(getconf LONG_BIT)" = 32
+            getconf GNU_LIBC_VERSION
+            /dist/TorrServer-linux-armv7-cachefix-openssl --version
+            /dist/torrstor-arm.test -test.v -test.run "^Test(SegmentPool|MemPiecePool)" -test.count=3 -test.timeout=3m
+            /dist/torrstor-arm.test -test.run "^$" -test.bench "^BenchmarkSegmentPool$" -test.benchmem -test.count=3 -test.benchtime=300ms
+          '
+ -bench '^BenchmarkSegmentPool
+
+  armv7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Validate source revision
+        working-directory: .
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          path: torrserver-cachefix
+          persist-credentials: false
+      - name: Validate engine revision
+        run: |
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: Mr-Tao/torrent
+          ref: ${{ env.ENGINE_SHA }}
+          path: torrent-streaming
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Record source versions
+        run: |
+          git -C .. rev-parse HEAD
+          test "$(git -C .. rev-parse HEAD)" = "$SOURCE_SHA"
+          git -C ../../torrent-streaming rev-parse HEAD
+          test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
+          go version
+          go list -mod=readonly -m -json github.com/anacrolix/torrent
+      - name: Cross-build ARMv7 using Debian Bullseye (GLIBC 2.31)
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          docker pull debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          docker image inspect --format '{{join .RepoDigests " "}}' debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          {
+            printf 'TorrServer: %s\n' "$(git -C .. rev-parse HEAD)"
+            printf 'torrent: %s\n' "$ENGINE_SHA"
+          } >> "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -w /src/torrserver-cachefix/server \
+            -e GOTOOLCHAIN=local -e GOOS=linux -e GOARCH=arm -e GOARM=7 \
+            -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
+              printf "%s\n" "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20260701T000000Z/ bullseye main" > /etc/apt/sources.list
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 update
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+              export PATH=/opt/go/bin:$PATH
+              go build -mod=readonly -buildvcs=false -trimpath -tags=nosqlite -o /src/dist/TorrServer-linux-armv7-cachefix-openssl ./cmd
+              { go version; "$CC" --version; dpkg-query -W; cat /etc/apt/sources.list; } >> /src/dist/BUILD-INFO.txt
+            '
+          cd "$GITHUB_WORKSPACE/dist"
+          binary=TorrServer-linux-armv7-cachefix-openssl
+          file "$binary"
+          readelf -h -A -d -V "$binary"
+          highest=$(readelf -V "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
+          test -n "$highest"
+          test "$(printf '%s\n' "$highest" GLIBC_2.31 | sort -V | tail -1)" = GLIBC_2.31
+          printf 'Maximum GLIBC: %s\n' "$highest" | tee -a BUILD-INFO.txt
+          sha256sum "$binary" > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: torrserver-armv7-bullseye
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  armv7-native:
+    needs: armv7
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: torrserver-armv7-bullseye
+          path: dist
+      - name: Require ARM64 host and disable binfmt emulation
+        shell: bash
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          echo 0 | sudo tee /proc/sys/fs/binfmt_misc/status
+          test "$(cat /proc/sys/fs/binfmt_misc/status)" = disabled
+      - name: Verify native ARM32 binary startup
+        shell: bash
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          chmod +x TorrServer-linux-armv7-cachefix-openssl
+          docker run --rm --platform linux/arm/v7 -v "$PWD:/dist:ro" debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
+            test "$(getconf LONG_BIT)" = 32
+            getconf GNU_LIBC_VERSION
+            /dist/TorrServer-linux-armv7-cachefix-openssl --version
+          '
+ -benchmem -count=3 -benchtime=300ms
 
   armv7:
     runs-on: ubuntu-24.04

@@ -67,6 +67,10 @@ func (c *Cache) statsLoop() {
 		c.muActive.Unlock()
 		log.TLogln(fmt.Sprintf("[CSTAT patch=%v] clean calls=%d skipped=%d runs=%d busy=%dms | getRem n=%d full=%d %dms scanned=%d | clearPrio n=%d full=%d %dms pstate=%d | gc n=%d %dms | evict segments=%d bytes=%d busy=%d | active=%d filled=%dMB cap=%dMB readers=%d",
 			c.patchEnabled, cc, sk, cr, clms, gn, gf, gms, sc, cn, cf, cms, ps, gcn, gcms, es, eb, busy, na, c.statFilled.Load()>>20, c.capacity>>20, len(c.readersSnapshot())))
+		if c.storage != nil && c.storage.pool != nil {
+			ps := c.storage.pool.snapshot()
+			log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", ps.freeBytes, ps.hits, ps.misses))
+		}
 	}
 }
 

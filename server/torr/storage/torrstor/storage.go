@@ -1,6 +1,7 @@
 package torrstor
 
 import (
+	"os"
 	"sync"
 
 	"server/torr/storage"
@@ -15,12 +16,16 @@ type Storage struct {
 	caches   map[metainfo.Hash]*Cache
 	capacity int64
 	mu       sync.Mutex
+	pool     *segmentPool // immutable; nil disables reuse
 }
 
 func NewStorage(capacity int64) *Storage {
 	stor := new(Storage)
 	stor.capacity = capacity
 	stor.caches = make(map[metainfo.Hash]*Cache)
+	if os.Getenv("TS_BLOCK_POOL") == "1" {
+		stor.pool = &segmentPool{limit: segmentPoolMaxBlocks}
+	}
 	return stor
 }
 
@@ -65,6 +70,7 @@ func (s *Storage) Close() error {
 		caches = append(caches, ch)
 	}
 	s.caches = make(map[metainfo.Hash]*Cache)
+	s.pool.trim()
 	s.mu.Unlock()
 	for _, ch := range caches {
 		ch.Close()
@@ -76,6 +82,9 @@ func (s *Storage) removeCache(hash metainfo.Hash, expected *Cache) {
 	s.mu.Lock()
 	if s.caches[hash] == expected {
 		delete(s.caches, hash)
+	}
+	if len(s.caches) == 0 {
+		s.pool.trim()
 	}
 	s.mu.Unlock()
 }
