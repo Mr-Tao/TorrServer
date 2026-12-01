@@ -6,6 +6,11 @@ on:
       - 'experiment/**'
       - 'fix/**'
   workflow_dispatch:
+    inputs:
+      engine_sha:
+        description: 'Full 40-character commit SHA in Mr-Tao/torrent (empty uses branch default)'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ concurrency:
 env:
   GOTOOLCHAIN: local
   TS_SHA1_OPENSSL: "0"
+  ENGINE_SHA: ${{ inputs.engine_sha || '34f974132b607f837024bf03d7a4f305271cf5c2' }}
 
 defaults:
   run:
@@ -31,10 +37,13 @@ jobs:
         with:
           path: torrserver-cachefix
           persist-credentials: false
+      - name: Validate engine revision
+        run: |
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           repository: Mr-Tao/torrent
-          ref: 716ee20efd33abb3c935c51b6f262f5a5f0b2c0c
+          ref: ${{ env.ENGINE_SHA }}
           path: torrent-streaming
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -45,6 +54,7 @@ jobs:
         run: |
           git -C .. rev-parse HEAD
           git -C ../../torrent-streaming rev-parse HEAD
+          test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
           go version
           go list -mod=readonly -m -json github.com/anacrolix/torrent
       - name: Run storage and torrent tests
@@ -60,10 +70,13 @@ jobs:
         with:
           path: torrserver-cachefix
           persist-credentials: false
+      - name: Validate engine revision
+        run: |
+          [[ "$ENGINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           repository: Mr-Tao/torrent
-          ref: 716ee20efd33abb3c935c51b6f262f5a5f0b2c0c
+          ref: ${{ env.ENGINE_SHA }}
           path: torrent-streaming
           persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -74,6 +87,7 @@ jobs:
         run: |
           git -C .. rev-parse HEAD
           git -C ../../torrent-streaming rev-parse HEAD
+          test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
           go version
           go list -mod=readonly -m -json github.com/anacrolix/torrent
       - name: Install ARM hard-float compiler
@@ -92,6 +106,12 @@ jobs:
           go build -mod=readonly -trimpath -tags=nosqlite -o "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl" ./cmd
           file "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
           readelf -h -A -d -V "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
+          {
+            printf 'TorrServer: %s\n' "$(git -C .. rev-parse HEAD)"
+            printf 'torrent: %s\n' "$ENGINE_SHA"
+            go version
+            "$CC" --version
+          } > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
           cd "$GITHUB_WORKSPACE/dist"
           sha256sum TorrServer-linux-armv7-cachefix-openssl > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
