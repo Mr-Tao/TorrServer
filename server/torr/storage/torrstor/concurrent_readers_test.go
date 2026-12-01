@@ -82,7 +82,14 @@ func runConcurrentReaderScenario(t *testing.T, seekScenario bool) {
 
 	t.Cleanup(func() {
 		close(stop)
-		// Stop networking before waiting for reader goroutines.
+		// Cancel reader contexts before closing storage or waiting for
+		// workers. Reader.Close defers finalization while I/O is active.
+		for _, r := range readers {
+			if r != nil {
+				r.Close()
+			}
+		}
+
 		if leecher != nil {
 			leecher.Close()
 		}
@@ -91,12 +98,6 @@ func runConcurrentReaderScenario(t *testing.T, seekScenario bool) {
 		}
 
 		workers.Wait()
-
-		for _, r := range readers {
-			if r != nil {
-				r.Close()
-			}
-		}
 
 		for _, c := range []*Cache{leechCache, seedCache} {
 			if c != nil {

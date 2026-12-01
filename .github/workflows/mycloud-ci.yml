@@ -27,7 +27,7 @@ env:
   GOTOOLCHAIN: local
   TS_SHA1_OPENSSL: "0"
   SOURCE_SHA: ${{ inputs.source_sha || (github.ref == 'refs/heads/master' && 'c08fc1205a8b592d1a0c606c5390d4ae37afb020' || github.sha) }}
-  ENGINE_SHA: ${{ inputs.engine_sha || '34f974132b607f837024bf03d7a4f305271cf5c2' }}
+  ENGINE_SHA: ${{ inputs.engine_sha || 'b4b7c550af7aa9fce93dfe13d10bf6da18684b65' }}
 
 defaults:
   run:
@@ -72,12 +72,16 @@ jobs:
       - name: Run storage and torrent tests
         run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor ./torr -count=1 -timeout=5m
       - name: Race detector
-        run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+        env:
+          TS_BLOCK_POOL: '0'
+        run: go test -mod=readonly -v -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
       - name: Pool-enabled storage tests and race detector
+        if: ${{ !cancelled() }}
         env:
           TS_BLOCK_POOL: '1'
-        run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+        run: go test -mod=readonly -v -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
       - name: Pool allocation benchmark (AMD64)
+        if: ${{ !cancelled() }}
         run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor -run '^$' -bench '^BenchmarkSegmentPool$' -benchmem -count=3 -benchtime=300ms
 
   armv7:
