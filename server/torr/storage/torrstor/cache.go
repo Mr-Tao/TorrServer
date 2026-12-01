@@ -24,6 +24,9 @@ import (
 )
 
 func init() {
+	if os.Getenv("TS_STATS") == "1" {
+		go processStatsLoop()
+	}
 	if addr := os.Getenv("TS_PPROF"); addr != "" {
 		go func() { log.TLogln("pprof listening on", addr, http.ListenAndServe(addr, nil)) }()
 	}
@@ -42,9 +45,9 @@ var inflightLimit = func() int {
 
 type cacheStats struct {
 	cleanCalls, cleanSkipped, cleanRuns, getRemCalls, getRemFull  atomic.Int64
-	clrCalls, clrFull, pieceStateCalls, scanned, gcCalls atomic.Int64
+	clrCalls, clrFull, pieceStateCalls, scanned atomic.Int64
 	evictedSegments, evictedBytes, evictionBusy                     atomic.Int64
-	getRemNs, clrNs, gcNs, cleanNs                                atomic.Int64
+	getRemNs, clrNs, cleanNs                                atomic.Int64
 }
 
 var stats cacheStats
@@ -56,7 +59,6 @@ func (c *Cache) statsLoop() {
 		gn, gf, gms := stats.getRemCalls.Swap(0), stats.getRemFull.Swap(0), stats.getRemNs.Swap(0)/1e6
 		sc := stats.scanned.Swap(0)
 		cn, cf, cms, ps := stats.clrCalls.Swap(0), stats.clrFull.Swap(0), stats.clrNs.Swap(0)/1e6, stats.pieceStateCalls.Swap(0)
-		gcn, gcms := stats.gcCalls.Swap(0), stats.gcNs.Swap(0)/1e6
 		es, eb, busy := stats.evictedSegments.Swap(0), stats.evictedBytes.Swap(0), stats.evictionBusy.Swap(0)
 		clms := stats.cleanNs.Swap(0) / 1e6
 		if cc+gn+cn == 0 {
@@ -65,8 +67,8 @@ func (c *Cache) statsLoop() {
 		c.muActive.Lock()
 		na := len(c.active)
 		c.muActive.Unlock()
-		log.TLogln(fmt.Sprintf("[CSTAT patch=%v] clean calls=%d skipped=%d runs=%d busy=%dms | getRem n=%d full=%d %dms scanned=%d | clearPrio n=%d full=%d %dms pstate=%d | gc n=%d %dms | evict segments=%d bytes=%d busy=%d | active=%d filled=%dMB cap=%dMB readers=%d",
-			c.patchEnabled, cc, sk, cr, clms, gn, gf, gms, sc, cn, cf, cms, ps, gcn, gcms, es, eb, busy, na, c.statFilled.Load()>>20, c.capacity>>20, len(c.readersSnapshot())))
+		log.TLogln(fmt.Sprintf("[CSTAT patch=%v] clean calls=%d skipped=%d runs=%d busy=%dms | getRem n=%d full=%d %dms scanned=%d | clearPrio n=%d full=%d %dms pstate=%d | evict segments=%d bytes=%d busy=%d | active=%d filled=%dMB cap=%dMB readers=%d",
+			c.patchEnabled, cc, sk, cr, clms, gn, gf, gms, sc, cn, cf, cms, ps, es, eb, busy, na, c.statFilled.Load()>>20, c.capacity>>20, len(c.readersSnapshot())))
 		if c.storage != nil && c.storage.pool != nil {
 			ps := c.storage.pool.snapshot()
 			log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", ps.freeBytes, ps.hits, ps.misses))

@@ -74,7 +74,7 @@ jobs:
       - name: Race detector
         env:
           TS_BLOCK_POOL: '0'
-        run: go test -mod=readonly -v -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+        run: go test -mod=readonly -v -race -tags=nosqlite ./torr/storage/torrstor ./torr/utils -count=1 -timeout=10m
       - name: Pool-enabled storage tests and race detector
         if: ${{ !cancelled() }}
         env:
@@ -191,6 +191,6 @@ jobs:
             test "$(getconf LONG_BIT)" = 32
             getconf GNU_LIBC_VERSION
             /dist/TorrServer-linux-armv7-cachefix-openssl --version
-            /dist/torrstor-arm.test -test.v -test.run "^Test(SegmentPool|MemPiecePool)" -test.count=3 -test.timeout=3m
+            /dist/torrstor-arm.test -test.v -test.run "^Test(SegmentPool|MemPiecePool|ProcessTelemetry)" -test.count=3 -test.timeout=3m
             /dist/torrstor-arm.test -test.run "^$" -test.bench "^BenchmarkSegmentPool$" -test.benchmem -test.count=3 -test.benchtime=300ms
           '
