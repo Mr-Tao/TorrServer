@@ -1,0 +1,102 @@
+name: MyCloud TorrServer CI
+on:
+  push:
+    branches:
+      - ci/mycloud-armv7
+      - 'experiment/**'
+      - 'fix/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mycloud-server-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  TS_SHA1_OPENSSL: "0"
+
+defaults:
+  run:
+    working-directory: torrserver-cachefix/server
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: torrserver-cachefix
+          persist-credentials: false
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: Mr-Tao/torrent
+          ref: 716ee20efd33abb3c935c51b6f262f5a5f0b2c0c
+          path: torrent-streaming
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Record source versions
+        run: |
+          git -C .. rev-parse HEAD
+          git -C ../../torrent-streaming rev-parse HEAD
+          go version
+          go list -mod=readonly -m -json github.com/anacrolix/torrent
+      - name: Run storage and torrent tests
+        run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor ./torr -count=1 -timeout=5m
+      - name: Race detector
+        run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+
+  armv7:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: torrserver-cachefix
+          persist-credentials: false
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          repository: Mr-Tao/torrent
+          ref: 716ee20efd33abb3c935c51b6f262f5a5f0b2c0c
+          path: torrent-streaming
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Record source versions
+        run: |
+          git -C .. rev-parse HEAD
+          git -C ../../torrent-streaming rev-parse HEAD
+          go version
+          go list -mod=readonly -m -json github.com/anacrolix/torrent
+      - name: Install ARM hard-float compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      - name: Cross-build ARMv7 binary with both SHA-1 backends
+        env:
+          GOOS: linux
+          GOARCH: arm
+          GOARM: '7'
+          CGO_ENABLED: '1'
+          CC: arm-linux-gnueabihf-gcc
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          go build -mod=readonly -trimpath -tags=nosqlite -o "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl" ./cmd
+          file "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
+          readelf -h -A -d -V "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum TorrServer-linux-armv7-cachefix-openssl > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: torrserver-armv7-compile-only
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
