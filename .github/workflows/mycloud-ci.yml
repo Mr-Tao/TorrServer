@@ -63,7 +63,7 @@ jobs:
         run: go test -mod=readonly -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
 
   armv7:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -90,33 +90,71 @@ jobs:
           test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
           go version
           go list -mod=readonly -m -json github.com/anacrolix/torrent
-      - name: Install ARM hard-float compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
-      - name: Cross-build ARMv7 binary with both SHA-1 backends
-        env:
-          GOOS: linux
-          GOARCH: arm
-          GOARM: '7'
-          CGO_ENABLED: '1'
-          CC: arm-linux-gnueabihf-gcc
+      - name: Cross-build ARMv7 using Debian Bullseye (GLIBC 2.31)
+        shell: bash
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          go build -mod=readonly -trimpath -tags=nosqlite -o "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl" ./cmd
-          file "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
-          readelf -h -A -d -V "$GITHUB_WORKSPACE/dist/TorrServer-linux-armv7-cachefix-openssl"
+          docker pull debian:bullseye
+          docker image inspect --format '{{join .RepoDigests " "}}' debian:bullseye > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
           {
             printf 'TorrServer: %s\n' "$(git -C .. rev-parse HEAD)"
             printf 'torrent: %s\n' "$ENGINE_SHA"
-            go version
-            "$CC" --version
-          } > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          } >> "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -w /src/torrserver-cachefix/server \
+            -e GOTOOLCHAIN=local -e GOOS=linux -e GOARCH=arm -e GOARM=7 \
+            -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              export PATH=/opt/go/bin:$PATH
+              go build -mod=readonly -buildvcs=false -trimpath -tags=nosqlite -o /src/dist/TorrServer-linux-armv7-cachefix-openssl ./cmd
+              { go version; "$CC" --version; dpkg-query -W gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-armhf-cross; } >> /src/dist/BUILD-INFO.txt
+            '
           cd "$GITHUB_WORKSPACE/dist"
-          sha256sum TorrServer-linux-armv7-cachefix-openssl > SHA256SUMS
+          binary=TorrServer-linux-armv7-cachefix-openssl
+          file "$binary"
+          readelf -h -A -d -V "$binary"
+          highest=$(readelf -V "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
+          test -n "$highest"
+          test "$(printf '%s\n' "$highest" GLIBC_2.31 | sort -V | tail -1)" = GLIBC_2.31
+          printf 'Maximum GLIBC: %s\n' "$highest" | tee -a BUILD-INFO.txt
+          sha256sum "$binary" > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: torrserver-armv7-compile-only
+          name: torrserver-armv7-bullseye
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  armv7-native:
+    needs: armv7
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: torrserver-armv7-bullseye
+          path: dist
+      - name: Require ARM64 host and disable binfmt emulation
+        shell: bash
+        run: |
+          uname -a
+          test "$(uname -m)" = aarch64
+          if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          fi
+          echo 0 | sudo tee /proc/sys/fs/binfmt_misc/status
+          test "$(cat /proc/sys/fs/binfmt_misc/status)" = disabled
+      - name: Verify native ARM32 binary startup
+        shell: bash
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          chmod +x TorrServer-linux-armv7-cachefix-openssl
+          docker run --rm --platform linux/arm/v7 -v "$PWD:/dist:ro" debian:bullseye bash -euc '
+            test "$(getconf LONG_BIT)" = 32
+            getconf GNU_LIBC_VERSION
+            /dist/TorrServer-linux-armv7-cachefix-openssl --version
+          '
