@@ -7,6 +7,10 @@ on:
       - 'fix/**'
   workflow_dispatch:
     inputs:
+      source_sha:
+        description: 'Full TorrServer commit SHA (empty uses selected branch; on master uses release candidate)'
+        type: string
+        required: false
       engine_sha:
         description: 'Full 40-character commit SHA in Mr-Tao/torrent (empty uses branch default)'
         type: string
@@ -16,12 +20,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: mycloud-server-${{ github.ref }}
+  group: mycloud-server-${{ github.ref }}-${{ inputs.source_sha || github.sha }}-${{ inputs.engine_sha || 'default' }}
   cancel-in-progress: true
 
 env:
   GOTOOLCHAIN: local
   TS_SHA1_OPENSSL: "0"
+  SOURCE_SHA: ${{ inputs.source_sha || (github.ref == 'refs/heads/master' && 'c08fc1205a8b592d1a0c606c5390d4ae37afb020' || github.sha) }}
   ENGINE_SHA: ${{ inputs.engine_sha || '34f974132b607f837024bf03d7a4f305271cf5c2' }}
 
 defaults:
@@ -33,8 +38,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Validate source revision
+        working-directory: .
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
+          ref: ${{ env.SOURCE_SHA }}
           path: torrserver-cachefix
           persist-credentials: false
       - name: Validate engine revision
@@ -53,6 +64,7 @@ jobs:
       - name: Record source versions
         run: |
           git -C .. rev-parse HEAD
+          test "$(git -C .. rev-parse HEAD)" = "$SOURCE_SHA"
           git -C ../../torrent-streaming rev-parse HEAD
           test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
           go version
@@ -66,8 +78,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Validate source revision
+        working-directory: .
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA'; exit 1; }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
+          ref: ${{ env.SOURCE_SHA }}
           path: torrserver-cachefix
           persist-credentials: false
       - name: Validate engine revision
@@ -86,6 +104,7 @@ jobs:
       - name: Record source versions
         run: |
           git -C .. rev-parse HEAD
+          test "$(git -C .. rev-parse HEAD)" = "$SOURCE_SHA"
           git -C ../../torrent-streaming rev-parse HEAD
           test "$(git -C ../../torrent-streaming rev-parse HEAD)" = "$ENGINE_SHA"
           go version
