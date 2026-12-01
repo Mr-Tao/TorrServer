@@ -103,13 +103,14 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -w /src/torrserver-cachefix/server \
             -e GOTOOLCHAIN=local -e GOOS=linux -e GOARCH=arm -e GOARM=7 \
             -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
-              printf "%s\n" "deb http://deb.debian.org/debian bullseye main" > /etc/apt/sources.list
-              apt-get -o Dir::Etc::sourceparts=- update
-              apt-get -o Dir::Etc::sourceparts=- install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              printf "%s\n" "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20260701T000000Z/ bullseye main" > /etc/apt/sources.list
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 update
+              apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::https::Timeout=60 install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
               export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
               export PATH=/opt/go/bin:$PATH
               go build -mod=readonly -buildvcs=false -trimpath -tags=nosqlite -o /src/dist/TorrServer-linux-armv7-cachefix-openssl ./cmd
-              { go version; "$CC" --version; dpkg-query -W gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-armhf-cross; } >> /src/dist/BUILD-INFO.txt
+              { go version; "$CC" --version; dpkg-query -W; cat /etc/apt/sources.list; } >> /src/dist/BUILD-INFO.txt
             '
           cd "$GITHUB_WORKSPACE/dist"
           binary=TorrServer-linux-armv7-cachefix-openssl
@@ -155,7 +156,7 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS
           chmod +x TorrServer-linux-armv7-cachefix-openssl
-          docker run --rm --platform linux/arm/v7 -v "$PWD:/dist:ro" debian:bullseye bash -euc '
+          docker run --rm --platform linux/arm/v7 -v "$PWD:/dist:ro" debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
             test "$(getconf LONG_BIT)" = 32
             getconf GNU_LIBC_VERSION
             /dist/TorrServer-linux-armv7-cachefix-openssl --version
