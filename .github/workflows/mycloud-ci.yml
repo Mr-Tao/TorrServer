@@ -94,17 +94,19 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          docker pull debian:bullseye
-          docker image inspect --format '{{join .RepoDigests " "}}' debian:bullseye > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
+          docker pull debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          docker image inspect --format '{{join .RepoDigests " "}}' debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 > "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
           {
             printf 'TorrServer: %s\n' "$(git -C .. rev-parse HEAD)"
             printf 'torrent: %s\n' "$ENGINE_SHA"
           } >> "$GITHUB_WORKSPACE/dist/BUILD-INFO.txt"
-          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -w /src/torrserver-cachefix/server \
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$(go env GOROOT):/opt/go:ro" -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -w /src/torrserver-cachefix/server \
             -e GOTOOLCHAIN=local -e GOOS=linux -e GOARCH=arm -e GOARM=7 \
-            -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye bash -euc '
-              apt-get update
-              apt-get install -y --no-install-recommends ca-certificates gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+            -e CGO_ENABLED=1 -e CC=arm-linux-gnueabihf-gcc debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9 bash -euc '
+              printf "%s\n" "deb http://deb.debian.org/debian bullseye main" > /etc/apt/sources.list
+              apt-get -o Dir::Etc::sourceparts=- update
+              apt-get -o Dir::Etc::sourceparts=- install -y --no-install-recommends gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
               export PATH=/opt/go/bin:$PATH
               go build -mod=readonly -buildvcs=false -trimpath -tags=nosqlite -o /src/dist/TorrServer-linux-armv7-cachefix-openssl ./cmd
               { go version; "$CC" --version; dpkg-query -W gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-armhf-cross; } >> /src/dist/BUILD-INFO.txt
