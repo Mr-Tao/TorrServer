@@ -36,3 +36,8 @@ The NFS mount check prevents accidentally writing to an unmounted local
 directory. Concurrent deployments use an atomic mkdir lock. If the
 workstation is interrupted by SIGKILL or loses its mount, check for a
 running deployment before manually removing a stale .deploy.lock.
+
+The mount guard supports systemd automount: it accesses the directory and
+checks the effective filesystem with stat -f, then requires an NFS mount
+record at the exact destination. An underlying autofs record is not an
+error; an unmounted local directory is still rejected.

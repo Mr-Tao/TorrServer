@@ -48,8 +48,14 @@ done
 [[ -z "$run" || -z "$use" ]] || die '--run and --use are mutually exclusive'
 [[ -d "$dest" ]] || die "mount does not exist: $dest"
 dest=$(cd "$dest" && pwd -P)
-fstype=$(findmnt -rn --mountpoint "$dest" -o FSTYPE)
-[[ "$fstype" == nfs || "$fstype" == nfs4 ]] || die "not an NFS mountpoint: $dest"
+# Follow the automount before checking the effective filesystem.
+# Both NFSv3 and NFSv4 have the same statfs magic (reported as nfs).
+# findmnt may list autofs and NFS at the same target, so do not compare
+# its unfiltered multi-line output to a single filesystem type.
+fstype=$(stat -f -c %T -- "$dest/.") || die "cannot access mount: $dest"
+[[ "$fstype" == nfs || "$fstype" == nfs4 ]] || die "not an active NFS filesystem: $dest ($fstype)"
+findmnt -rn --mountpoint "$dest" --types nfs,nfs4 -o FSTYPE >/dev/null ||
+    die "not an NFS mountpoint: $dest"
 store="$dest/.torrserver-builds"
 mkdir -p -- "$store"
 lock="$store/.deploy.lock"
