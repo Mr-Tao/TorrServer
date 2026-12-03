@@ -82,6 +82,15 @@ jobs:
         env:
           TS_BLOCK_POOL: '1'
         run: go test -mod=readonly -v -race -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=10m
+      - name: Eviction GC disabled entry point
+        env:
+          TS_EVICTION_GC: "0"
+        run: go test -mod=readonly -v -race -tags=nosqlite ./torr/utils -run '^TestEvictionGC' -count=1 -timeout=2m
+      - name: Cache tests with pool enabled and eviction GC disabled
+        env:
+          TS_BLOCK_POOL: "1"
+          TS_EVICTION_GC: "0"
+        run: go test -mod=readonly -v -tags=nosqlite ./torr/storage/torrstor -count=1 -timeout=5m
       - name: Pool allocation benchmark (AMD64)
         if: ${{ !cancelled() }}
         run: go test -mod=readonly -tags=nosqlite ./torr/storage/torrstor -run '^$' -bench '^BenchmarkSegmentPool$' -benchmem -count=3 -benchtime=300ms

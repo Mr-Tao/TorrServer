@@ -40,8 +40,8 @@ func processStatsLoop() {
 	for range ticker.C {
 		metrics.Read(samples)
 		g := utils.FreeOSMemGCStats()
-		log.TLogln(fmt.Sprintf("[GC process cumulative] requests=%d skipped_busy=%d skipped_interval=%d scheduled=%d started=%d completed=%d elapsed_ns=%d",
-			g.Requests, g.SkippedBusy, g.SkippedInterval, g.Scheduled, g.Started, g.Completed, g.ElapsedNs))
+		log.TLogln(fmt.Sprintf("[GC process cumulative] requests=%d skipped_busy=%d skipped_interval=%d skipped_disabled=%d scheduled=%d started=%d completed=%d elapsed_ns=%d",
+			g.Requests, g.SkippedBusy, g.SkippedInterval, g.SkippedDisabled, g.Scheduled, g.Started, g.Completed, g.ElapsedNs))
 		// Avoid panicking if a future runtime drops or changes a metric.
 		valid := true
 		for i, s := range samples {

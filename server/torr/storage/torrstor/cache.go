@@ -521,7 +521,7 @@ func (c *Cache) cleanPieces() {
 			}
 
 			if released {
-				utils.FreeOSMemGCThrottled()
+				utils.FreeOSMemAfterEviction()
 			}
 		}
 		stats.cleanNs.Add(int64(time.Since(t0)))
