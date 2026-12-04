@@ -14,9 +14,16 @@ func TestSegmentEvictionPreservesProtectedData(t *testing.T) {
 
 	// This test exercises segment selection and removal,
 	// not the asynchronous cache cleanup mechanism.
-	// Mark the synthetic cache as closed so cleanPieces()
-	// returns immediately without accessing global settings.
-	m.piece.cache.isClosed.Store(true)
+	// Hold maintenance off while the synthetic cache remains open.
+	// Mark it closed before releasing the lock so queued cleanup
+	// goroutines cannot enter maintenance after the test.
+	c := m.piece.cache
+	c.muRemove.Lock()
+	defer func() {
+		c.isClosed.Store(true)
+		m.Release()
+		c.muRemove.Unlock()
+	}()
 
 	data := bytes.Repeat([]byte{0x5a}, 16<<10)
 
