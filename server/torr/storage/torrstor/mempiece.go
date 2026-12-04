@@ -53,6 +53,10 @@ func (p *MemPiece) WriteAt(b []byte, off int64) (n int, err error) {
 	}
 
 	p.mu.Lock()
+	if p.piece.cache.isClosed.Load() {
+		p.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
 
 	if p.segments == nil {
 		p.segments = make(map[int64][]byte)

@@ -18,7 +18,7 @@ func TestSegmentPoolBoundAndZeroing(t *testing.T) {
 	p.put(a, nil)
 	p.put(b, nil)
 	p.put(c, nil)
-	p.put(make([]byte, 17), nil)
+	p.put(p.get(17), nil)
 	if got := p.snapshot().freeBytes; got != 2*memSegmentSize {
 		t.Fatalf("reserve = %d, want %d", got, 2*memSegmentSize)
 	}
@@ -83,7 +83,7 @@ func TestSegmentPoolClose(t *testing.T) {
 	// A closing cache cannot replenish the reserve even after another opens.
 	var closing atomic.Bool
 	closing.Store(true)
-	s.pool.put(make([]byte, int(memSegmentSize)), &closing)
+	s.pool.put(s.pool.get(memSegmentSize), &closing)
 	if got := s.pool.snapshot().freeBytes; got != 0 {
 		t.Fatalf("late return retained %d", got)
 	}
@@ -159,8 +159,8 @@ func TestMemPiecePoolReuseAndAccounting(t *testing.T) {
 
 func TestSegmentPoolOptIn(t *testing.T) {
 	t.Setenv("TS_BLOCK_POOL", "0")
-	if NewStorage(64<<20).pool != nil {
-		t.Fatal("pool unexpectedly enabled")
+	if p := NewStorage(64<<20).pool; p == nil || p.limit != 0 {
+		t.Fatal("reuse unexpectedly enabled or accounting missing")
 	}
 	t.Setenv("TS_BLOCK_POOL", "1")
 	if p := NewStorage(64<<20).pool; p == nil || p.limit != segmentPoolMaxBlocks {
@@ -173,7 +173,7 @@ func TestSegmentPoolOptIn(t *testing.T) {
 func BenchmarkSegmentPool(b *testing.B) {
 	for _, enabled := range []bool{false, true} {
 		name := "disabled"
-		var p *segmentPool
+		p := &segmentPool{} // production allocator with reuse disabled
 		if enabled {
 			name = "enabled"
 			p = &segmentPool{limit: segmentPoolMaxBlocks}

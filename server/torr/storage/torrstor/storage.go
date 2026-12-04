@@ -1,8 +1,13 @@
 package torrstor
 
 import (
+	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"server/log"
 
 	"server/torr/storage"
 
@@ -16,15 +21,17 @@ type Storage struct {
 	caches   map[metainfo.Hash]*Cache
 	capacity int64
 	mu       sync.Mutex
-	pool     *segmentPool // immutable; nil disables reuse
+	pool     *segmentPool // immutable; limit=0 disables reuse, not accounting
+	lastRAMLog atomic.Int64
 }
 
 func NewStorage(capacity int64) *Storage {
 	stor := new(Storage)
 	stor.capacity = capacity
 	stor.caches = make(map[metainfo.Hash]*Cache)
+	stor.pool = &segmentPool{}
 	if os.Getenv("TS_BLOCK_POOL") == "1" {
-		stor.pool = &segmentPool{limit: segmentPoolMaxBlocks}
+		stor.pool.limit = segmentPoolMaxBlocks
 	}
 	return stor
 }
@@ -96,4 +103,26 @@ func (s *Storage) GetCache(hash metainfo.Hash) *Cache {
 		return cache
 	}
 	return nil
+}
+
+// logRAMUsage reports a coherent ownership snapshot across all caches in
+// this Storage, including caches that have been unregistered but are still
+// closing. No map walk or piece locks are needed for reporting.
+func (s *Storage) logRAMUsage(force bool) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	if !force {
+		last := s.lastRAMLog.Load()
+		if now-last < int64(2*time.Second) || !s.lastRAMLog.CompareAndSwap(last, now) {
+			return
+		}
+	}
+	st := s.pool.snapshot()
+	log.TLogln(fmt.Sprintf("[RAM storage] storage=%p active_bytes=%d free_bytes=%d retained_bytes=%d peak_bytes=%d allocated_bytes=%d dropped_bytes=%d reference_capacity_bytes=%d",
+		s, st.activeBytes, st.freeBytes, st.retainedBytes, st.peakBytes, st.allocatedBytes, st.droppedBytes, s.capacity))
+	if s.pool.limit > 0 {
+		log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", st.freeBytes, st.hits, st.misses))
+	}
 }

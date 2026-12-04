@@ -55,6 +55,10 @@ var stats cacheStats
 func (c *Cache) statsLoop() {
 	for !c.isClosed.Load() {
 		time.Sleep(2 * time.Second)
+		if c.isClosed.Load() {
+			return
+		}
+		c.storage.logRAMUsage(false)
 		cc, sk, cr := stats.cleanCalls.Swap(0), stats.cleanSkipped.Swap(0), stats.cleanRuns.Swap(0)
 		gn, gf, gms := stats.getRemCalls.Swap(0), stats.getRemFull.Swap(0), stats.getRemNs.Swap(0)/1e6
 		sc := stats.scanned.Swap(0)
@@ -69,10 +73,6 @@ func (c *Cache) statsLoop() {
 		c.muActive.Unlock()
 		log.TLogln(fmt.Sprintf("[CSTAT patch=%v] clean calls=%d skipped=%d runs=%d busy=%dms | getRem n=%d full=%d %dms scanned=%d | clearPrio n=%d full=%d %dms pstate=%d | evict segments=%d bytes=%d busy=%d | active=%d filled=%dMB cap=%dMB readers=%d",
 			c.patchEnabled, cc, sk, cr, clms, gn, gf, gms, sc, cn, cf, cms, ps, es, eb, busy, na, c.statFilled.Load()>>20, c.capacity>>20, len(c.readersSnapshot())))
-		if c.storage != nil && c.storage.pool != nil {
-			ps := c.storage.pool.snapshot()
-			log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", ps.freeBytes, ps.hits, ps.misses))
-		}
 	}
 }
 
@@ -339,8 +339,17 @@ func (c *Cache) Close() error {
 
 	phase = time.Now()
 	c.muPieces.Lock()
+	pieces := c.pieces
 	c.pieces = nil
 	c.muPieces.Unlock()
+	// Explicitly relinquish payload ownership instead of relying on
+	// GC of the map. Do not hold muPieces while acquiring piece locks.
+	// isClosed prevents a stale piece handle from allocating again.
+	for _, p := range pieces {
+		if p != nil && p.mPiece != nil {
+			p.mPiece.Release()
+		}
+	}
 	log.TLogln("Cache pieces cleared:", c.hash, time.Since(phase))
 
 	phase = time.Now()
@@ -352,6 +361,9 @@ func (c *Cache) Close() error {
 	phase = time.Now()
 	utils.FreeOSMemGC()
 	log.TLogln("Cache GC done:", c.hash, time.Since(phase))
+	if os.Getenv("TS_STATS") == "1" {
+		c.storage.logRAMUsage(true)
+	}
 	return nil
 }
 
