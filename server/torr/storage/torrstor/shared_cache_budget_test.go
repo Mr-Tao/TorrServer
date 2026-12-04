@@ -111,7 +111,24 @@ func TestSharedCacheBudgetReaderActivity(t *testing.T) {
 		&Reader{isClosed: true, inFlight: 2}: {},
 		&Reader{isClosed: true}: {},
 	}}
-	if got := c.readerActivity(); got != (cacheReaderActivity{registered: 4, participating: 2, inFlight: 2}) {
+	if got := c.readerActivity(); got != (cacheReaderActivity{registered: 4, participating: 2, inFlight: 2, complete: true}) {
 		t.Fatalf("activity=%+v", got)
+	}
+}
+
+func TestSharedCacheBudgetBusyReaderActivity(t *testing.T) {
+	r := &Reader{isUse: true}
+	c := &Cache{readers: map[*Reader]struct{}{r: {}}}
+	r.mu.Lock()
+	got := c.readerActivity()
+	r.mu.Unlock()
+	if got.complete || got.registered != 1 {
+		t.Fatalf("busy reader snapshot: %+v", got)
+	}
+	c.muReaders.Lock()
+	got = c.readerActivity()
+	c.muReaders.Unlock()
+	if got.complete {
+		t.Fatalf("busy registry reported complete activity: %+v", got)
 	}
 }

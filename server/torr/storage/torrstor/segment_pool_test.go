@@ -180,14 +180,15 @@ func BenchmarkSegmentPool(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
+			owner := new(Cache)
 			var segs [8][]byte
 			for i := 0; i < b.N; i++ {
 				for j := range segs {
-					segs[j] = p.get(memSegmentSize)
+					segs[j] = p.getFor(owner, memSegmentSize)
 					segs[j][0] = byte(i)
 				}
 				for j, seg := range segs {
-					p.put(seg, nil)
+					p.putFor(owner, seg, nil)
 					segs[j] = nil
 				}
 			}

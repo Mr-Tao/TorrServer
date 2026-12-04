@@ -28,13 +28,29 @@ func parseSharedCacheBudget(raw string) (int64, error) {
 
 type cacheReaderActivity struct {
 	registered, participating, inFlight int
+	complete bool
 }
 
+// This can run from a storage-close callback under an engine lock.
+// A reader may hold its mutex while waiting for that engine. Never wait
+// for reader or registry locks in diagnostic code.
 func (c *Cache) readerActivity() cacheReaderActivity {
-	var out cacheReaderActivity
-	for _, r := range c.readersSnapshot() {
-		st := r.stateSnapshot()
-		out.registered++
+	if !c.muReaders.TryRLock() {
+		return cacheReaderActivity{}
+	}
+	readers := make([]*Reader, 0, len(c.readers))
+	for r := range c.readers {
+		readers = append(readers, r)
+	}
+	c.muReaders.RUnlock()
+	out := cacheReaderActivity{registered: len(readers), complete: true}
+	for _, r := range readers {
+		if !r.mu.TryLock() {
+			out.complete = false
+			continue
+		}
+		st := r.stateSnapshotLocked()
+		r.mu.Unlock()
 		if readerParticipates(st) {
 			out.participating++
 		}
@@ -43,25 +59,27 @@ func (c *Cache) readerActivity() cacheReaderActivity {
 	return out
 }
 
-func (s *Storage) logSharedBudget(st segmentPoolStats, owners map[*Cache]int64) {
+func (s *Storage) logSharedBudget(sample int64, st segmentPoolStats, owners map[*Cache]int64) {
 	// Include zero-byte registered caches as well as closing, unregistered
 	// owners. Registry and reader activity are advisory snapshots taken
 	// after releasing the allocator lock, not eviction authorization.
-	s.mu.Lock()
-	for _, c := range s.caches {
-		if _, ok := owners[c]; !ok {
-			owners[c] = 0
+	registryComplete := s.mu.TryLock()
+	if registryComplete {
+		for _, c := range s.caches {
+			if _, ok := owners[c]; !ok {
+				owners[c] = 0
+			}
 		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 
 	var attributed int64
 	for c, n := range owners {
 		attributed += n
 		a := c.readerActivity()
-		log.TLogln(fmt.Sprintf("[RAM cache] storage=%p cache=%p hash=%s active_bytes=%d readers=%d participating_readers=%d in_flight=%d closed=%v",
-			s, c, c.hash.HexString(), n, a.registered, a.participating, a.inFlight, c.isClosed.Load()))
+		log.TLogln(fmt.Sprintf("[RAM cache] storage=%p sample_ns=%d cache=%p hash=%s active_bytes=%d readers=%d participating_readers=%d in_flight=%d activity_complete=%v closed=%v",
+			s, sample, c, c.hash.HexString(), n, a.registered, a.participating, a.inFlight, a.complete, c.isClosed.Load()))
 	}
-	log.TLogln(fmt.Sprintf("[BUDGET storage] storage=%p mode=observe budget_bytes=%d active_bytes=%d free_bytes=%d retained_bytes=%d over_budget_bytes=%d active_over_budget_bytes=%d peak_over_budget_bytes=%d attributed_bytes=%d unattributed_bytes=%d cache_snapshots=%d",
-		s, st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners)))
+	log.TLogln(fmt.Sprintf("[BUDGET storage] storage=%p sample_ns=%d mode=observe budget_bytes=%d active_bytes=%d free_bytes=%d retained_bytes=%d over_budget_bytes=%d active_over_budget_bytes=%d peak_over_budget_bytes=%d attributed_bytes=%d unattributed_bytes=%d cache_snapshots=%d registry_complete=%v",
+		s, sample, st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners), registryComplete))
 }

@@ -133,7 +133,7 @@ func (s *Storage) logRAMUsage(force bool) {
 	log.TLogln(fmt.Sprintf("[RAM storage] storage=%p active_bytes=%d free_bytes=%d retained_bytes=%d peak_bytes=%d allocated_bytes=%d dropped_bytes=%d reference_capacity_bytes=%d",
 		s, st.activeBytes, st.freeBytes, st.retainedBytes, st.peakBytes, st.allocatedBytes, st.droppedBytes, s.capacity))
 	if st.budgetBytes > 0 {
-		s.logSharedBudget(st, owners)
+		s.logSharedBudget(now, st, owners)
 	}
 	if s.pool.limit > 0 {
 		log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", st.freeBytes, st.hits, st.misses))

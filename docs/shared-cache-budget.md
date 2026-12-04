@@ -24,6 +24,10 @@ readerParticipates predicate (in-flight operations remain protected even
 after reader Close). in_flight counts operations, not readers. Registry,
 closed and reader snapshots are taken after releasing the allocator lock;
 they are not permission to evict, nor synchronized with ownership.
+Reader and registry locks are tried, never waited on: activity_complete=false
+means reader counts may be partial, registry_complete=false means zero-byte
+registered caches may be omitted. Ownership remains coherent regardless.
+The sample_ns field groups corresponding budget and per-cache lines.
 The allocator never takes cache/reader locks. Disk payload is not counted.
 
 To test on a memory-constrained NAS, keep the 64 MiB per-torrent limit and
