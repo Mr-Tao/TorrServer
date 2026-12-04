@@ -29,7 +29,11 @@ func NewStorage(capacity int64) *Storage {
 	stor := new(Storage)
 	stor.capacity = capacity
 	stor.caches = make(map[metainfo.Hash]*Cache)
-	stor.pool = &segmentPool{}
+	budget, err := parseSharedCacheBudget(os.Getenv("TS_SHARED_CACHE_BUDGET"))
+	if err != nil {
+		log.TLogln("Shared RAM budget disabled:", err)
+	}
+	stor.pool = &segmentPool{budgetBytes: budget}
 	if os.Getenv("TS_BLOCK_POOL") == "1" {
 		stor.pool.limit = segmentPoolMaxBlocks
 	}
@@ -119,9 +123,18 @@ func (s *Storage) logRAMUsage(force bool) {
 			return
 		}
 	}
-	st := s.pool.snapshot()
+	var st segmentPoolStats
+	var owners map[*Cache]int64
+	if s.pool.budgetBytes > 0 {
+		st, owners = s.pool.snapshotWithOwners()
+	} else {
+		st = s.pool.snapshot()
+	}
 	log.TLogln(fmt.Sprintf("[RAM storage] storage=%p active_bytes=%d free_bytes=%d retained_bytes=%d peak_bytes=%d allocated_bytes=%d dropped_bytes=%d reference_capacity_bytes=%d",
 		s, st.activeBytes, st.freeBytes, st.retainedBytes, st.peakBytes, st.allocatedBytes, st.droppedBytes, s.capacity))
+	if st.budgetBytes > 0 {
+		s.logSharedBudget(st, owners)
+	}
 	if s.pool.limit > 0 {
 		log.TLogln(fmt.Sprintf("[POOL storage] free=%d bytes hits=%d misses=%d (cumulative)", st.freeBytes, st.hits, st.misses))
 	}

@@ -76,7 +76,7 @@ func (p *MemPiece) WriteAt(b []byte, off int64) (n int, err error) {
 				segLength = remaining
 			}
 
-			seg = p.segmentPool().get(segLength)
+			seg = p.segmentPool().getFor(p.piece.cache, segLength)
 			p.segments[idx] = seg
 			p.bytes += int64(cap(seg))
 		}
@@ -178,7 +178,7 @@ func (p *MemPiece) Release() {
 	segments := p.segments
 	p.segments = nil
 	for _, seg := range segments {
-		p.segmentPool().put(seg, &p.piece.cache.isClosed)
+		p.segmentPool().putFor(p.piece.cache, seg, &p.piece.cache.isClosed)
 	}
 	p.written = nil
 	p.bytes = 0
@@ -253,7 +253,7 @@ func (p *MemPiece) discardSegmentWith(
 		if seg, ok := p.segments[index]; ok {
 			delete(p.segments, index)
 			p.bytes -= int64(cap(seg))
-			p.segmentPool().put(seg, &p.piece.cache.isClosed)
+			p.segmentPool().putFor(p.piece.cache, seg, &p.piece.cache.isClosed)
 
 			// The torrent engine invalidates this segment's chunks
 			// before invoking the callback. Subtract only the bytes

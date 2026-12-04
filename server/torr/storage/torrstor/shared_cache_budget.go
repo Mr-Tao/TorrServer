@@ -1,0 +1,67 @@
+package torrstor
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"server/log"
+)
+
+// Accept explicit integer MiB only, or an empty value/0 for disabled.
+// Invalid configuration is logged and disables observation; no policy changes.
+func parseSharedCacheBudget(raw string) (int64, error) {
+	if raw == "" || raw == "0" {
+		return 0, nil
+	}
+	number, ok := strings.CutSuffix(raw, "MiB")
+	if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+		return 0, fmt.Errorf("TS_SHARED_CACHE_BUDGET=%q: expected positive integer MiB (e.g. 72MiB) or 0", raw)
+	}
+	n, err := strconv.ParseInt(number, 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/(1<<20) {
+		return 0, fmt.Errorf("TS_SHARED_CACHE_BUDGET=%q: out of range", raw)
+	}
+	return n << 20, nil
+}
+
+type cacheReaderActivity struct {
+	registered, participating, inFlight int
+}
+
+func (c *Cache) readerActivity() cacheReaderActivity {
+	var out cacheReaderActivity
+	for _, r := range c.readersSnapshot() {
+		st := r.stateSnapshot()
+		out.registered++
+		if readerParticipates(st) {
+			out.participating++
+		}
+		out.inFlight += st.inFlight
+	}
+	return out
+}
+
+func (s *Storage) logSharedBudget(st segmentPoolStats, owners map[*Cache]int64) {
+	// Include zero-byte registered caches as well as closing, unregistered
+	// owners. Registry and reader activity are advisory snapshots taken
+	// after releasing the allocator lock, not eviction authorization.
+	s.mu.Lock()
+	for _, c := range s.caches {
+		if _, ok := owners[c]; !ok {
+			owners[c] = 0
+		}
+	}
+	s.mu.Unlock()
+
+	var attributed int64
+	for c, n := range owners {
+		attributed += n
+		a := c.readerActivity()
+		log.TLogln(fmt.Sprintf("[RAM cache] storage=%p cache=%p hash=%s active_bytes=%d readers=%d participating_readers=%d in_flight=%d closed=%v",
+			s, c, c.hash.HexString(), n, a.registered, a.participating, a.inFlight, c.isClosed.Load()))
+	}
+	log.TLogln(fmt.Sprintf("[BUDGET storage] storage=%p mode=observe budget_bytes=%d active_bytes=%d free_bytes=%d retained_bytes=%d over_budget_bytes=%d active_over_budget_bytes=%d peak_over_budget_bytes=%d attributed_bytes=%d unattributed_bytes=%d cache_snapshots=%d",
+		s, st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners)))
+}

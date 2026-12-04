@@ -70,6 +70,10 @@ func TestSharedRAMAccounting(t *testing.T) {
 			assertRAMUsage(t, s, memSegmentSize+17, 0)
 			write(second, 0)
 			assertRAMUsage(t, s, 2*memSegmentSize+17, 0)
+			_, owners := s.pool.snapshotWithOwners()
+			if owners[a] != memSegmentSize+17 || owners[b] != memSegmentSize {
+				t.Fatalf("per-cache ownership: %v", owners)
+			}
 
 			busy := errors.New("busy")
 			if _, err := first.discardSegmentWith(0, func(_, _ int64, _ func() error) (int, error) {
@@ -100,6 +104,10 @@ func TestSharedRAMAccounting(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRAMUsage(t, s, 2*memSegmentSize, 0)
+			_, owners = s.pool.snapshotWithOwners()
+			if len(owners) != 1 || owners[b] != 2*memSegmentSize {
+				t.Fatalf("closing cache retained ownership: %v", owners)
+			}
 			if n, err := first.WriteAt([]byte{1}, 0); n != 0 || !errors.Is(err, io.ErrClosedPipe) {
 				t.Fatalf("closed cache accepted write: %d %v", n, err)
 			}

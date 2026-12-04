@@ -25,9 +25,15 @@ type segmentPool struct {
 	peakBytes      int64
 	allocatedBytes uint64
 	droppedBytes   uint64
+	budgetBytes    int64 // immutable; zero disables observation
+	owners         map[*Cache]int64 // positive checked-out capacity; guarded by mu
 }
 
 func (p *segmentPool) get(length int64) []byte {
+	return p.getFor(nil, length)
+}
+
+func (p *segmentPool) getFor(owner *Cache, length int64) []byte {
 	if p == nil {
 		return make([]byte, int(length))
 	}
@@ -40,7 +46,7 @@ func (p *segmentPool) get(length int64) []byte {
 			p.free[n-1] = nil
 			p.free = p.free[:n-1]
 			p.hits++
-			p.activeBytes += int64(cap(seg))
+			p.addOwnerLocked(owner, int64(cap(seg)))
 			p.mu.Unlock()
 
 			// Preserve zero-initialization semantics for responsive
@@ -56,7 +62,7 @@ func (p *segmentPool) get(length int64) []byte {
 	seg := make([]byte, int(length))
 	p.mu.Lock()
 	n := int64(cap(seg))
-	p.activeBytes += n
+	p.addOwnerLocked(owner, n)
 	p.allocatedBytes += uint64(n)
 	p.peakBytes = max(p.peakBytes, p.activeBytes+int64(len(p.free))*memSegmentSize)
 	p.mu.Unlock()
@@ -66,6 +72,10 @@ func (p *segmentPool) get(length int64) []byte {
 // The caller must exclusively own a block obtained from get and
 // relinquish all access after put. Closing caches never refill the pool.
 func (p *segmentPool) put(seg []byte, closing *atomic.Bool) {
+	p.putFor(nil, seg, closing)
+}
+
+func (p *segmentPool) putFor(owner *Cache, seg []byte, closing *atomic.Bool) {
 	if p == nil {
 		return
 	}
@@ -73,13 +83,30 @@ func (p *segmentPool) put(seg []byte, closing *atomic.Bool) {
 	defer p.mu.Unlock()
 
 	n := int64(cap(seg))
-	p.activeBytes -= n
+	p.addOwnerLocked(owner, -n)
 	if int64(len(seg)) == memSegmentSize && n == memSegmentSize &&
 		(closing == nil || !closing.Load()) && len(p.free) < p.limit {
 		p.free = append(p.free, seg)
 		return
 	}
 	p.droppedBytes += uint64(n)
+}
+
+// Ownership transitions and the global total use the same lock.
+func (p *segmentPool) addOwnerLocked(owner *Cache, delta int64) {
+	p.activeBytes += delta
+	if owner == nil {
+		return
+	}
+	if p.owners == nil {
+		p.owners = make(map[*Cache]int64)
+	}
+	n := p.owners[owner] + delta
+	if n == 0 {
+		delete(p.owners, owner)
+	} else {
+		p.owners[owner] = n
+	}
 }
 
 func (p *segmentPool) trim() {
@@ -101,6 +128,10 @@ type segmentPoolStats struct {
 	peakBytes      int64
 	allocatedBytes uint64
 	droppedBytes   uint64
+	budgetBytes    int64
+	overBudgetBytes int64
+	peakOverBudgetBytes int64
+	activeOverBudgetBytes int64
 }
 
 func (p *segmentPool) snapshot() segmentPoolStats {
@@ -109,15 +140,46 @@ func (p *segmentPool) snapshot() segmentPoolStats {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.snapshotLocked()
+}
+
+// Snapshot the global counters and per-cache ownership in one critical section.
+// Never acquire cache or reader locks while holding the allocator lock.
+func (p *segmentPool) snapshotWithOwners() (segmentPoolStats, map[*Cache]int64) {
+	if p == nil {
+		return segmentPoolStats{}, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.snapshotLocked()
+	owners := make(map[*Cache]int64, len(p.owners))
+	for c, n := range p.owners {
+		owners[c] = n
+	}
+	return st, owners
+}
+
+func (p *segmentPool) snapshotLocked() segmentPoolStats {
 	free := int64(len(p.free)) * memSegmentSize
+	retained := p.activeBytes + free
+	var over, peakOver, activeOver int64
+	if p.budgetBytes > 0 {
+		over = max(int64(0), retained-p.budgetBytes)
+		peakOver = max(int64(0), p.peakBytes-p.budgetBytes)
+		activeOver = max(int64(0), p.activeBytes-p.budgetBytes)
+	}
 	return segmentPoolStats{
 		freeBytes:      free,
 		hits:           p.hits,
 		misses:         p.misses,
 		activeBytes:    p.activeBytes,
-		retainedBytes:  p.activeBytes + free,
+		retainedBytes:  retained,
 		peakBytes:      p.peakBytes,
 		allocatedBytes: p.allocatedBytes,
 		droppedBytes:   p.droppedBytes,
+		budgetBytes: p.budgetBytes,
+		overBudgetBytes: over,
+		peakOverBudgetBytes: peakOver,
+		activeOverBudgetBytes: activeOver,
 	}
 }
