@@ -154,3 +154,54 @@ func TestSharedRAMAccountingConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedRAMAccountingStorageCloseWithWriter(t *testing.T) {
+	old := settings.BTsets
+	settings.BTsets = &settings.BTSets{}
+	t.Cleanup(func() { settings.BTsets = old })
+	t.Setenv("TS_BLOCK_POOL", "1")
+	s := NewStorage(64 << 20)
+	c := NewCache(s.capacity, s)
+	c.hash = metainfo.Hash{3}
+	c.pieceLength = 2 * memSegmentSize
+	p := &Piece{Id: 0, cache: c}
+	p.mPiece = NewMemPiece(p)
+	c.pieces[0] = p
+	s.caches[c.hash] = c
+	c.muRemove.Lock()
+	defer c.muRemove.Unlock()
+
+	if _, err := p.WriteAt([]byte{1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	s.pool.put(s.pool.get(memSegmentSize), nil)
+	assertRAMUsage(t, s, memSegmentSize, memSegmentSize)
+
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(started)
+		for i := 0; i < 1000; i++ {
+			_, err := p.WriteAt([]byte{2}, memSegmentSize)
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	<-started
+	err := s.Close()
+	writeErr := <-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
+		t.Fatal(writeErr)
+	}
+	assertRAMUsage(t, s, 0, 0)
+	if _, err := p.WriteAt([]byte{3}, 0); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("late write: %v", err)
+	}
+	assertRAMUsage(t, s, 0, 0)
+}
