@@ -36,3 +36,37 @@ torrent (prefer the previous cache in its 30 s idle timeout). Observe global
 and per-cache byte counts and /proc memory. Abort the overlap on sustained
 low available memory, swap activity or stalls. This stage does not constrain
 memory and two torrents can still exceed the budget substantially.
+
+## Experimental enforce-idle mode
+
+TS_SHARED_CACHE_MODE=enforce-idle (with a positive shared budget) starts
+one asynchronous worker per Storage. Unset/observe preserves observation
+only. A bounded nonblocking wake signal is emitted after allocator lock
+release on over-budget checkout. A completed final reader close also wakes
+the worker. The worker retries at 100 ms intervals for at most six rounds
+per wake, with at most sixteen 2 MiB passes per round. It does not wait in
+allocation and is not a hard cap. No active-reader eviction or capacity
+redistribution is implemented.
+
+Only a RAM cache that previously had a registered reader and has completed
+all reader closes, with no registered reader (including parked readers)
+for at least 500 ms, is eligible. Eligibility is checked under the existing
+eviction barrier and maintenance lock on each batch, not from log snapshots.
+New caches are never treated as idle solely because they have zero readers.
+The segment invalidation path is shared with local cleanup; engine busy
+segments are skipped. No direct payload release or forced GC is added.
+
+When active payload fits, trim just the excess free blocks. Otherwise
+evict a bounded idle batch, then trim excess free blocks (allow concurrent
+reuse). The 2 MiB batch can reclaim slightly more than immediate need.
+The reserve is still bounded by the original pool limit. The worker never
+holds the allocator lock while calling the engine. Storage.Close signals
+stop but deliberately does not join under a possible engine lock.
+
+[BUDGET enforce cumulative] reports wakes, passes, no-progress passes,
+failures, idle-evicted and explicitly trimmed bytes. The counters are
+independently sampled. Peak overage remains historical, not reset when
+budget is met. Test the same old-reader-close/new-torrent overlap with
+TS_SHARED_CACHE_BUDGET=72MiB and GOMEMLIMIT=150MiB. Compare peak,
+GC CPU/cycles, pool allocations, and playback; an asynchronous overshoot
+is expected, and all-active pressure can remain unresolved.

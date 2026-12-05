@@ -27,6 +27,7 @@ type segmentPool struct {
 	droppedBytes   uint64
 	budgetBytes    int64 // immutable; zero disables observation
 	owners         map[*Cache]int64 // positive checked-out capacity; guarded by mu
+	onPressure     func() // immutable; nonblocking signal only, called outside mu
 }
 
 func (p *segmentPool) get(length int64) []byte {
@@ -47,7 +48,11 @@ func (p *segmentPool) getFor(owner *Cache, length int64) []byte {
 			p.free = p.free[:n-1]
 			p.hits++
 			p.addOwnerLocked(owner, int64(cap(seg)))
+			pressure := p.pressureLocked()
 			p.mu.Unlock()
+			if pressure {
+				p.onPressure()
+			}
 
 			// Preserve zero-initialization semantics for responsive
 			// readers, including unwritten bytes within the segment.
@@ -65,7 +70,11 @@ func (p *segmentPool) getFor(owner *Cache, length int64) []byte {
 	p.addOwnerLocked(owner, n)
 	p.allocatedBytes += uint64(n)
 	p.peakBytes = max(p.peakBytes, p.activeBytes+int64(len(p.free))*memSegmentSize)
+	pressure := p.pressureLocked()
 	p.mu.Unlock()
+	if pressure {
+		p.onPressure()
+	}
 	return seg
 }
 
@@ -107,6 +116,28 @@ func (p *segmentPool) addOwnerLocked(owner *Cache, delta int64) {
 	} else {
 		p.owners[owner] = n
 	}
+}
+
+func (p *segmentPool) pressureLocked() bool {
+	return p.onPressure != nil && p.budgetBytes > 0 &&
+		p.activeBytes+int64(len(p.free))*memSegmentSize > p.budgetBytes
+}
+
+// Drop only free blocks needed to meet the budget. Recheck under the
+// allocator lock so concurrent reuse cannot lead to over-trimming.
+func (p *segmentPool) trimToBudget() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var dropped int64
+	for p.budgetBytes > 0 && len(p.free) > 0 &&
+		p.activeBytes+int64(len(p.free))*memSegmentSize > p.budgetBytes {
+		i := len(p.free)-1
+		p.free[i] = nil
+		p.free = p.free[:i]
+		dropped += memSegmentSize
+	}
+	p.droppedBytes += uint64(dropped)
+	return dropped
 }
 
 func (p *segmentPool) trim() {

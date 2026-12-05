@@ -80,6 +80,9 @@ func (s *Storage) logSharedBudget(sample int64, st segmentPoolStats, owners map[
 		log.TLogln(fmt.Sprintf("[RAM cache] storage=%p sample_ns=%d cache=%p hash=%s active_bytes=%d readers=%d participating_readers=%d in_flight=%d activity_complete=%v closed=%v",
 			s, sample, c, c.hash.HexString(), n, a.registered, a.participating, a.inFlight, a.complete, c.isClosed.Load()))
 	}
-	log.TLogln(fmt.Sprintf("[BUDGET storage] storage=%p sample_ns=%d mode=observe budget_bytes=%d active_bytes=%d free_bytes=%d retained_bytes=%d over_budget_bytes=%d active_over_budget_bytes=%d peak_over_budget_bytes=%d attributed_bytes=%d unattributed_bytes=%d cache_snapshots=%d registry_complete=%v",
-		s, sample, st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners), registryComplete))
+	log.TLogln(fmt.Sprintf("[BUDGET storage] storage=%p sample_ns=%d mode=%s budget_bytes=%d active_bytes=%d free_bytes=%d retained_bytes=%d over_budget_bytes=%d active_over_budget_bytes=%d peak_over_budget_bytes=%d attributed_bytes=%d unattributed_bytes=%d cache_snapshots=%d registry_complete=%v",
+		s, sample, s.budgetMode(), st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners), registryComplete))
+	if s.coordinator != nil {
+		s.coordinator.logStats()
+	}
 }

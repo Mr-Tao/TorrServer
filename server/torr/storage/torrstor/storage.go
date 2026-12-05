@@ -23,6 +23,7 @@ type Storage struct {
 	mu       sync.Mutex
 	pool     *segmentPool // immutable; limit=0 disables reuse, not accounting
 	lastRAMLog atomic.Int64
+	coordinator *idleBudgetCoordinator // immutable after creation
 }
 
 func NewStorage(capacity int64) *Storage {
@@ -36,6 +37,14 @@ func NewStorage(capacity int64) *Storage {
 	stor.pool = &segmentPool{budgetBytes: budget}
 	if os.Getenv("TS_BLOCK_POOL") == "1" {
 		stor.pool.limit = segmentPoolMaxBlocks
+	}
+	mode := os.Getenv("TS_SHARED_CACHE_MODE")
+	if mode == "enforce-idle" && budget > 0 {
+		stor.coordinator = newIdleBudgetCoordinator(stor)
+		stor.pool.onPressure = stor.coordinator.signal
+		go stor.coordinator.run()
+	} else if mode != "" && mode != "observe" && mode != "enforce-idle" {
+		log.TLogln("Unknown TS_SHARED_CACHE_MODE; using observe:", mode)
 	}
 	return stor
 }
@@ -75,6 +84,11 @@ func (s *Storage) CloseHash(hash metainfo.Hash) {
 }
 
 func (s *Storage) Close() error {
+	if s.coordinator != nil {
+		// Never join a worker here: the engine may call Close while
+		// holding a lock required by the worker's invalidation path.
+		s.coordinator.stop()
+	}
 	s.mu.Lock()
 	caches := make([]*Cache, 0, len(s.caches))
 	for _, ch := range s.caches {

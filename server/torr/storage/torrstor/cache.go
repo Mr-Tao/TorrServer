@@ -129,6 +129,9 @@ type Cache struct {
 
 	readers   map[*Reader]struct{}
 	muReaders sync.RWMutex
+	// Guarded by muReaders. Zero idleSince means never used or still in use.
+	idleSince time.Time
+	closingReaders int
 
 	isRemove atomic.Bool
 	isClosed atomic.Bool
@@ -821,6 +824,7 @@ func (c *Cache) registerReader(r *Reader) {
 	defer c.muReaders.Unlock()
 
 	c.readers[r] = struct{}{}
+	c.idleSince = time.Time{}
 }
 
 // refreshReaderPriorities updates priorities after a reader closes.
@@ -862,98 +866,110 @@ func (c *Cache) unlockMaintenance() {
 //
 // Caller must hold muRemove.
 func (c *Cache) evictRAMSegments() (freed int64, err error) {
-	torr := c.getTorrent()
-	if torr == nil || torr.Info() == nil {
+	target := min(max(int64(0), c.filled-c.capacity), ramEvictionBatchBytes)
+	if target == 0 {
 		return 0, nil
 	}
-
 	err = c.withStableReaderWindows(func(protected []byteInterval) error {
-		active := c.activeSnapshot()
+		var discardErr error
+		freed, discardErr = c.discardRAMSegments(protected, target)
+		return discardErr
+	})
+	// Preserve local cleanup accounting even on partial failure.
+	c.filled -= freed
+	return freed, err
+}
 
-		// Deterministic order for now. A later version can
-		// prioritize cold segments instead of piece indices.
-		ids := make([]int, 0, len(active))
-		for id, p := range active {
-			if p != nil && p.mPiece != nil {
-				ids = append(ids, id)
-			}
+// Caller holds muRemove and evictionMu exclusively. target is a byte
+// goal, rounded up by at most one segment; local and shared cleanup
+// use the identical engine invalidation and priority path.
+func (c *Cache) discardRAMSegments(protected []byteInterval, target int64) (freed int64, err error) {
+	torr := c.getTorrent()
+	if torr == nil || c.isClosed.Load() || target <= 0 {
+		return 0, nil
+	}
+	info := torr.Info()
+	if info == nil {
+		return 0, nil
+	}
+	active := c.activeSnapshot()
+
+	// Deterministic order for now. A later version can
+	// prioritize cold segments instead of piece indices.
+	ids := make([]int, 0, len(active))
+	for id, p := range active {
+		if p != nil && p.mPiece != nil {
+			ids = append(ids, id)
 		}
-		sort.Ints(ids)
+	}
+	sort.Ints(ids)
 
-		for _, id := range ids {
-			if c.filled-freed <= c.capacity ||
-				freed >= ramEvictionBatchBytes {
+	for _, id := range ids {
+		if c.isClosed.Load() || freed >= target {
+			break
+		}
+
+		p := active[id]
+		pieceLength := info.Piece(id).Length()
+		if pieceLength <= 0 {
+			continue
+		}
+
+		pieceStart := int64(id) * c.pieceLength
+		// A reader may still need other segments of this very piece.
+		// Keep its priority as long as any protected byte overlaps it.
+		keepPriority := pieceOverlapsProtectedIntervals(
+			pieceStart, pieceLength, protected,
+		)
+		priorityCleared := false
+
+		offsets := p.mPiece.evictableSegmentOffsets(
+			pieceStart,
+			pieceLength,
+			memSegmentSize,
+			protected,
+		)
+
+		for _, offset := range offsets {
+			// Essential: check the batch limit for EVERY segment.
+			if c.isClosed.Load() || freed >= target {
 				break
 			}
 
-			p := active[id]
-			pieceLength := torr.Info().Piece(id).Length()
-			if pieceLength <= 0 {
+			before := p.mPiece.allocated()
+
+			_, discardErr := p.mPiece.DiscardSegment(offset)
+			if errors.Is(discardErr, torrent.ErrChunkDiscardBusy) {
+				stats.evictionBusy.Add(1)
 				continue
 			}
+			if discardErr != nil {
+				return freed, fmt.Errorf(
+					"evict piece %d segment %d: %w",
+					id, offset, discardErr,
+				)
+			}
 
-			pieceStart := int64(id) * c.pieceLength
-			// A reader may still need other segments of this very piece.
-			// Keep its priority as long as any protected byte overlaps it.
-			keepPriority := pieceOverlapsProtectedIntervals(
-				pieceStart, pieceLength, protected,
-			)
-			priorityCleared := false
-
-			offsets := p.mPiece.evictableSegmentOffsets(
-				pieceStart,
-				pieceLength,
-				memSegmentSize,
-				protected,
-			)
-
-			for _, offset := range offsets {
-				// Essential: check the batch limit for EVERY segment.
-				if c.filled-freed <= c.capacity ||
-					freed >= ramEvictionBatchBytes {
-					break
-				}
-
-				before := p.mPiece.allocated()
-
-				_, discardErr := p.mPiece.DiscardSegment(offset)
-				if errors.Is(discardErr, torrent.ErrChunkDiscardBusy) {
-					stats.evictionBusy.Add(1)
-					continue
-				}
-				if discardErr != nil {
-					return fmt.Errorf(
-						"evict piece %d segment %d: %w",
-						id, offset, discardErr,
-					)
-				}
-
-				after := p.mPiece.allocated()
-				if after < before {
-					reclaimed := before - after
-					freed += reclaimed
-					stats.evictedSegments.Add(1)
-					stats.evictedBytes.Add(reclaimed)
-					// DiscardChunkRange invalidates downloaded chunks. If no
-					// reader wants any part of this piece, leaving its old
-					// Now/Next/Readahead priority would immediately request
-					// those same chunks again and cause a download/evict loop.
-					//
-					// Do this only after a successful discard and at most
-					// once per piece, including when a later discard fails.
-					if !keepPriority && !priorityCleared {
-						torr.Piece(id).SetPriority(torrent.PiecePriorityNone)
-						priorityCleared = true
-					}
+			after := p.mPiece.allocated()
+			if after < before {
+				reclaimed := before - after
+				freed += reclaimed
+				stats.evictedSegments.Add(1)
+				stats.evictedBytes.Add(reclaimed)
+				// DiscardChunkRange invalidates downloaded chunks. If no
+				// reader wants any part of this piece, leaving its old
+				// Now/Next/Readahead priority would immediately request
+				// those same chunks again and cause a download/evict loop.
+				//
+				// Do this only after a successful discard and at most
+				// once per piece, including when a later discard fails.
+				if !keepPriority && !priorityCleared {
+					torr.Piece(id).SetPriority(torrent.PiecePriorityNone)
+					priorityCleared = true
 				}
 			}
 		}
+	}
 
-		return nil
-	})
-
-	// Account for successfully discarded segments even if a
-	// later discard returned an error.
-	c.filled -= freed
-	return freed, err
+	return freed, nil
 }

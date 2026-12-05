@@ -439,13 +439,17 @@ func (r *Reader) stateWithReadsSnapshot() (
 // in-flight operation has completed.
 func (r *Reader) finalizeClose() {
 	c := r.cache
+	registered := false
 
 	if c != nil {
 		// Unregistration must not overlap an eviction snapshot.
 		c.evictionMu.RLock()
 
 		c.muReaders.Lock()
-		delete(c.readers, r)
+		if _, registered = c.readers[r]; registered {
+			delete(c.readers, r)
+			c.closingReaders++
+		}
 		c.muReaders.Unlock()
 
 		c.evictionMu.RUnlock()
@@ -459,6 +463,9 @@ func (r *Reader) finalizeClose() {
 		}
 	}
 
+	if registered {
+		c.finishReaderClose()
+	}
 	if c != nil && !c.isClosed.Load() {
 		// All cache maintenance must pass through cleanPieces,
 		// which serializes operations using muRemove.
