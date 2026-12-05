@@ -207,7 +207,7 @@ waitForRead:
 
 	var candidates []int64
 
-	err = c.withStableReaderWindows(
+	err := c.withStableReaderWindows(
 		func(protected []byteInterval) error {
 			candidates = selectEvictableRAMSegments(
 				0,
@@ -305,7 +305,11 @@ func TestHTTPDisconnectCancelsBlockedTorrentRead(t *testing.T) {
 		t.Fatal("HTTP handler did not start")
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for r.stateSnapshot().inFlight == 0 {
+	for {
+		_, ranges, _ := r.stateWithReadsSnapshot()
+		if len(ranges) > 0 {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("HTTP reader did not enter Read")
 		}
@@ -314,6 +318,12 @@ func TestHTTPDisconnectCancelsBlockedTorrentRead(t *testing.T) {
 			t.Fatal("HTTP handler returned before cancellation")
 		case <-time.After(time.Millisecond):
 		}
+	}
+
+	select {
+	case <-handlerDone:
+		t.Fatal("HTTP handler returned before cancellation")
+	case <-time.After(50 * time.Millisecond):
 	}
 
 	// Prevent priority maintenance for this synthetic cache.

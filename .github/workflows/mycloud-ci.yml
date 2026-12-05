@@ -202,6 +202,6 @@ jobs:
             test "$(getconf LONG_BIT)" = 32
             getconf GNU_LIBC_VERSION
             /dist/TorrServer-linux-armv7-cachefix-openssl --version
-            /dist/torrstor-arm.test -test.v -test.run "^Test(SegmentPool|MemPiecePool|ProcessTelemetry|SharedRAMAccounting|SharedCacheBudget|SharedCacheIdle)" -test.count=3 -test.timeout=3m
+            /dist/torrstor-arm.test -test.v -test.run "^Test(HTTPDisconnectCancelsBlockedTorrentRead|SegmentPool|MemPiecePool|ProcessTelemetry|SharedRAMAccounting|SharedCacheBudget|SharedCacheIdle)" -test.count=3 -test.timeout=3m
             /dist/torrstor-arm.test -test.run "^$" -test.bench "^BenchmarkSegmentPool$" -test.benchmem -test.count=3 -test.benchtime=300ms
           '
