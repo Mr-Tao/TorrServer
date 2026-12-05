@@ -42,7 +42,7 @@ memory and two torrents can still exceed the budget substantially.
 TS_SHARED_CACHE_MODE=enforce-idle (with a positive shared budget) starts
 one asynchronous worker per Storage. Unset/observe preserves observation
 only. A bounded nonblocking wake signal is emitted after allocator lock
-release on over-budget checkout. A completed final reader close also wakes
+release on over-budget checkout or return with free blocks. A completed final reader close also wakes
 the worker. The worker retries at 100 ms intervals for at most six rounds
 per wake, with at most sixteen 2 MiB passes per round. It does not wait in
 allocation and is not a hard cap. No active-reader eviction or capacity
@@ -54,7 +54,9 @@ for at least 500 ms, is eligible. Eligibility is checked under the existing
 eviction barrier and maintenance lock on each batch, not from log snapshots.
 New caches are never treated as idle solely because they have zero readers.
 The segment invalidation path is shared with local cleanup; engine busy
-segments are skipped. No direct payload release or forced GC is added.
+segments are skipped. Reclaimed bytes are counted in the actual storage
+callback under the piece lock, not via a before/after size difference.
+No direct payload release or forced GC is added.
 
 When active payload fits, trim just the excess free blocks. Otherwise
 evict a bounded idle batch, then trim excess free blocks (allow concurrent

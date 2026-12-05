@@ -200,16 +200,21 @@ type discardRangeFunc func(
 // This method does not decide whether the segment is safe to
 // evict from the perspective of active HTTP readers.
 func (p *MemPiece) DiscardSegment(offset int64) (int, error) {
+	chunks, _, err := p.discardSegmentCounted(offset)
+	return chunks, err
+}
+
+func (p *MemPiece) discardSegmentCounted(offset int64) (int, int64, error) {
 	if p == nil || p.piece == nil || p.piece.cache == nil {
-		return 0, fmt.Errorf("torrstor: invalid memory piece")
+		return 0, 0, fmt.Errorf("torrstor: invalid memory piece")
 	}
 
 	torr := p.piece.cache.getTorrent()
 	if torr == nil {
-		return 0, fmt.Errorf("torrstor: torrent not available")
+		return 0, 0, fmt.Errorf("torrstor: torrent not available")
 	}
 
-	return p.discardSegmentWith(
+	return p.discardSegmentWithCounted(
 		offset,
 		torr.Piece(p.piece.Id).DiscardChunkRange,
 	)
@@ -221,12 +226,22 @@ func (p *MemPiece) discardSegmentWith(
 	offset int64,
 	invalidate discardRangeFunc,
 ) (int, error) {
+	chunks, _, err := p.discardSegmentWithCounted(offset, invalidate)
+	return chunks, err
+}
+
+// Count physical capacity at the ownership transition, not by comparing
+// two piece snapshots that may include concurrent writes or close.
+func (p *MemPiece) discardSegmentWithCounted(
+	offset int64,
+	invalidate discardRangeFunc,
+) (int, int64, error) {
 	if p == nil || p.piece == nil ||
 		p.piece.cache == nil {
-		return 0, fmt.Errorf("torrstor: invalid memory piece")
+		return 0, 0, fmt.Errorf("torrstor: invalid memory piece")
 	}
 	if invalidate == nil {
-		return 0, fmt.Errorf("torrstor: missing invalidator")
+		return 0, 0, fmt.Errorf("torrstor: missing invalidator")
 	}
 
 	length := p.piece.cache.pieceLength
@@ -238,7 +253,7 @@ func (p *MemPiece) discardSegmentWith(
 	if offset < 0 ||
 		offset >= length ||
 		offset%memSegmentSize != 0 {
-		return 0, fmt.Errorf(
+		return 0, 0, fmt.Errorf(
 			"torrstor: invalid segment offset %d", offset,
 		)
 	}
@@ -246,13 +261,16 @@ func (p *MemPiece) discardSegmentWith(
 	segmentLength := min(memSegmentSize, length-offset)
 	index := offset / memSegmentSize
 
-	return invalidate(offset, segmentLength, func() error {
+	var reclaimed int64
+	chunks, err := invalidate(offset, segmentLength, func() error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 
 		if seg, ok := p.segments[index]; ok {
 			delete(p.segments, index)
-			p.bytes -= int64(cap(seg))
+			n := int64(cap(seg))
+			p.bytes -= n
+			reclaimed += n
 			p.segmentPool().putFor(p.piece.cache, seg, &p.piece.cache.isClosed)
 
 			// The torrent engine invalidates this segment's chunks
@@ -274,6 +292,7 @@ func (p *MemPiece) discardSegmentWith(
 
 		return nil
 	})
+	return chunks, reclaimed, err
 }
 
 // allocatedSegmentOffsets returns a stable snapshot of

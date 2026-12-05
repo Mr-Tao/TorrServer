@@ -89,7 +89,15 @@ func (p *segmentPool) putFor(owner *Cache, seg []byte, closing *atomic.Bool) {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer func() {
+		// A later return can make an otherwise unreclaimable overage
+		// pool-only, even after the worker exhausted its retries.
+		pressure := len(p.free) != 0 && p.pressureLocked()
+		p.mu.Unlock()
+		if pressure {
+			p.onPressure()
+		}
+	}()
 
 	n := int64(cap(seg))
 	p.addOwnerLocked(owner, -n)

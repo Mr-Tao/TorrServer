@@ -127,7 +127,7 @@ func TestSharedCacheIdleWorker(t *testing.T) {
 	for _, b := range blocks {
 		s.pool.put(b, nil)
 	}
-	// Release can make the overage pool-only while retry is pending.
+	// Return wakes the worker if the overage becomes pool-only.
 	for s.pool.snapshot().overBudgetBytes > 0 && time.Now().Before(deadline) {
 		time.Sleep(10*time.Millisecond)
 	}
@@ -139,5 +139,36 @@ func TestSharedCacheIdleWorker(t *testing.T) {
 	}
 	if st := s.pool.snapshot(); st.retainedBytes != 0 {
 		t.Fatalf("close: %+v", st)
+	}
+}
+
+func TestSharedCacheIdleExactDiscardAccounting(t *testing.T) {
+	m := newSegmentTestPiece(2*memSegmentSize)
+	c := m.piece.cache
+	c.muRemove.Lock()
+	defer func() {
+		c.isClosed.Store(true)
+		m.Release()
+		c.muRemove.Unlock()
+	}()
+	if _, err := m.WriteAt([]byte{1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent write to another segment must not hide the removal.
+	_, freed, err := m.discardSegmentWithCounted(0, func(_, _ int64, cb func() error) (int, error) {
+		if err := cb(); err != nil {
+			return 0, err
+		}
+		_, err := m.WriteAt([]byte{2}, memSegmentSize)
+		return 1, err
+	})
+	if err != nil || freed != memSegmentSize || m.allocated() != memSegmentSize {
+		t.Fatalf("freed=%d allocated=%d err=%v", freed, m.allocated(), err)
+	}
+	_, freed, err = m.discardSegmentWithCounted(0, func(_, _ int64, cb func() error) (int, error) {
+		return 0, cb()
+	})
+	if err != nil || freed != 0 {
+		t.Fatalf("absent segment freed=%d err=%v", freed, err)
 	}
 }

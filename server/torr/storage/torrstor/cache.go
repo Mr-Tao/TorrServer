@@ -936,23 +936,8 @@ func (c *Cache) discardRAMSegments(protected []byteInterval, target int64) (free
 				break
 			}
 
-			before := p.mPiece.allocated()
-
-			_, discardErr := p.mPiece.DiscardSegment(offset)
-			if errors.Is(discardErr, torrent.ErrChunkDiscardBusy) {
-				stats.evictionBusy.Add(1)
-				continue
-			}
-			if discardErr != nil {
-				return freed, fmt.Errorf(
-					"evict piece %d segment %d: %w",
-					id, offset, discardErr,
-				)
-			}
-
-			after := p.mPiece.allocated()
-			if after < before {
-				reclaimed := before - after
+			_, reclaimed, discardErr := p.mPiece.discardSegmentCounted(offset)
+			if reclaimed > 0 {
 				freed += reclaimed
 				stats.evictedSegments.Add(1)
 				stats.evictedBytes.Add(reclaimed)
@@ -967,6 +952,16 @@ func (c *Cache) discardRAMSegments(protected []byteInterval, target int64) (free
 					torr.Piece(id).SetPriority(torrent.PiecePriorityNone)
 					priorityCleared = true
 				}
+			}
+			if errors.Is(discardErr, torrent.ErrChunkDiscardBusy) {
+				stats.evictionBusy.Add(1)
+				continue
+			}
+			if discardErr != nil {
+				return freed, fmt.Errorf(
+					"evict piece %d segment %d: %w",
+					id, offset, discardErr,
+				)
 			}
 		}
 	}
