@@ -24,6 +24,7 @@ type Storage struct {
 	pool     *segmentPool // immutable; limit=0 disables reuse, not accounting
 	lastRAMLog atomic.Int64
 	coordinator *idleBudgetCoordinator // immutable after creation
+	fairObserve bool // immutable after creation; diagnostics only
 }
 
 func NewStorage(capacity int64) *Storage {
@@ -35,6 +36,7 @@ func NewStorage(capacity int64) *Storage {
 		log.TLogln("Shared RAM budget disabled:", err)
 	}
 	stor.pool = &segmentPool{budgetBytes: budget}
+	stor.fairObserve = budget > 0 && os.Getenv("TS_SHARED_CACHE_FAIR_OBSERVE") == "1"
 	if os.Getenv("TS_BLOCK_POOL") == "1" {
 		stor.pool.limit = segmentPoolMaxBlocks
 	}

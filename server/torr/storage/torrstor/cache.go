@@ -116,6 +116,8 @@ type Cache struct {
 	// filled is the eviction input: memory the pieces occupy (allocated buffers in RAM mode),
 	// recomputed by getRemPieces. It is not the downloaded byte count (see GetState).
 	capacity int64
+	// Published nominal capacity for shadow allocation; no policy reads it.
+	allocationNominal atomic.Int64
 	filled   int64
 	hash     metainfo.Hash
 
@@ -194,6 +196,7 @@ func NewCache(capacity int64, storage *Storage) *Cache {
 		ret.autoCacheSize = bt.CacheSize == 0
 	}
 
+	ret.allocationNominal.Store(capacity)
 	return ret
 }
 
@@ -201,6 +204,7 @@ func (c *Cache) Init(info *metainfo.Info, hash metainfo.Hash) {
 	log.TLogln("Create cache for:", info.Name, hash.HexString())
 	if c.capacity == 0 {
 		c.capacity = info.PieceLength * 4
+		c.allocationNominal.Store(c.capacity)
 	}
 
 	c.pieceLength = info.PieceLength
@@ -384,6 +388,7 @@ func (c *Cache) AdjustRA(readahead int64) {
 	}
 	if settings.BTsets.CacheSize == 0 {
 		c.capacity = readahead * 3
+		c.allocationNominal.Store(c.capacity)
 	}
 	for _, r := range c.readersSnapshot() {
 		r.SetReadahead(readahead)

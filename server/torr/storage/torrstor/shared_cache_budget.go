@@ -63,9 +63,16 @@ func (s *Storage) logSharedBudget(sample int64, st segmentPoolStats, owners map[
 	// Include zero-byte registered caches as well as closing, unregistered
 	// owners. Registry and reader activity are advisory snapshots taken
 	// after releasing the allocator lock, not eviction authorization.
+	var registered map[*Cache]bool
+	if s.fairObserve {
+		registered = make(map[*Cache]bool)
+	}
 	registryComplete := s.mu.TryLock()
 	if registryComplete {
 		for _, c := range s.caches {
+			if registered != nil {
+				registered[c] = true
+			}
 			if _, ok := owners[c]; !ok {
 				owners[c] = 0
 			}
@@ -84,5 +91,8 @@ func (s *Storage) logSharedBudget(sample int64, st segmentPoolStats, owners map[
 		s, sample, s.budgetMode(), st.budgetBytes, st.activeBytes, st.freeBytes, st.retainedBytes, st.overBudgetBytes, st.activeOverBudgetBytes, st.peakOverBudgetBytes, attributed, st.activeBytes-attributed, len(owners), registryComplete))
 	if s.coordinator != nil {
 		s.coordinator.logStats()
+	}
+	if s.fairObserve {
+		s.logFairAllocation(sample, st, owners, registered, registryComplete)
 	}
 }
