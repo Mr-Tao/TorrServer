@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -63,7 +65,8 @@ func (cancelWaitPiece) Completion() storage.Completion {
 	}
 }
 
-func TestCloseReaderCancelsBlockedTorrentRead(t *testing.T) {
+func newCancelWaitReaderFixture(t *testing.T) (*Cache, *torrent.File) {
+	t.Helper()
 	const (
 		pieceSize int64 = 16 << 10
 		fileSize  int64 = 1 << 20
@@ -100,7 +103,7 @@ func TestCloseReaderCancelsBlockedTorrentRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
 
 	torr, _, err := client.AddTorrentSpec(
 		torrent.TorrentSpecFromMetaInfo(mi),
@@ -119,8 +122,13 @@ func TestCloseReaderCancelsBlockedTorrentRead(t *testing.T) {
 	c := NewCache(128<<10, nil)
 	c.pieceLength = pieceSize
 	c.readerReadAheadPercent = 95
+	return c, files[0]
+}
 
-	r := c.NewReader(files[0])
+func TestCloseReaderCancelsBlockedTorrentRead(t *testing.T) {
+	c, file := newCancelWaitReaderFixture(t)
+	fileSize := file.Length()
+	r := c.NewReader(file)
 	defer c.CloseReader(r)
 
 	type result struct {
@@ -181,8 +189,8 @@ waitForRead:
 	}
 
 	wantRange := byteInterval{
-		begin: files[0].Offset(),
-		end:   files[0].Offset() + 1024,
+		begin: file.Offset(),
+		end:   file.Offset() + 1024,
 	}
 
 	if len(ranges) != 1 || ranges[0] != wantRange {
@@ -250,5 +258,73 @@ waitForRead:
 
 	if registered {
 		t.Fatal("closed reader remained registered")
+	}
+}
+
+// Cancel a real HTTP connection while ServeContent is waiting on unavailable
+// torrent data. No explicit reader close may be needed to unblock the read.
+func TestHTTPDisconnectCancelsBlockedTorrentRead(t *testing.T) {
+	c, file := newCancelWaitReaderFixture(t)
+	ready := make(chan *Reader, 1)
+	handlerDone := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		defer close(handlerDone)
+		r := c.NewReaderContext(req.Context(), file)
+		defer c.CloseReader(r)
+		ready <- r
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeContent(w, req, "unavailable.bin", time.Unix(1, 0), r)
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		// Also unblock the handler if the regression test fails.
+		c.isClosed.Store(true)
+		for _, r := range c.readersSnapshot() {
+			c.CloseReader(r)
+		}
+		server.Close()
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		resp, err := server.Client().Do(req)
+		if err == nil {
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, resp.Body)
+		}
+	}()
+
+	var r *Reader
+	select {
+	case r = <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("HTTP handler did not start")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for r.stateSnapshot().inFlight == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("HTTP reader did not enter Read")
+		}
+		select {
+		case <-handlerDone:
+			t.Fatal("HTTP handler returned before cancellation")
+		case <-time.After(time.Millisecond):
+		}
+	}
+
+	// Prevent priority maintenance for this synthetic cache.
+	c.isClosed.Store(true)
+	cancel()
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("HTTP disconnect did not unblock ServeContent")
+	}
+	if c.Readers() != 0 || r.stateSnapshot().inFlight != 0 {
+		t.Fatal("HTTP reader did not drain and unregister")
 	}
 }

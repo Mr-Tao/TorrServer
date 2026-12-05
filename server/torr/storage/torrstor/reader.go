@@ -66,6 +66,10 @@ func (r *Reader) stateSnapshotLocked() readerState {
 }
 
 func newReader(file *torrent.File, cache *Cache) *Reader {
+	return newReaderContext(context.Background(), file, cache)
+}
+
+func newReaderContext(ctx context.Context, file *torrent.File, cache *Cache) *Reader {
 	r := new(Reader)
 	r.file = file
 	r.Reader = file.NewReader()
@@ -74,7 +78,7 @@ func newReader(file *torrent.File, cache *Cache) *Reader {
 	r.cache = cache
 	r.isUse = true
 
-	r.readCtx, r.cancelReads = context.WithCancel(context.Background())
+	r.readCtx, r.cancelReads = context.WithCancel(ctx)
 
 	cache.registerReader(r)
 	return r

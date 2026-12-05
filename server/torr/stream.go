@@ -1,13 +1,13 @@
 package torr
 
 import (
-	// "context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -22,21 +22,7 @@ import (
 
 // Add atomic counter for concurrent streams
 var activeStreams int32
-
-// type contextResponseWriter struct {
-// 	http.ResponseWriter
-// 	ctx context.Context
-// }
-
-// func (w *contextResponseWriter) Write(p []byte) (n int, err error) {
-// 	// Check context before each write
-// 	select {
-// 	case <-w.ctx.Done():
-// 		return 0, w.ctx.Err()
-// 	default:
-// 		return w.ResponseWriter.Write(p)
-// 	}
-// }
+var streamLifecycleStats = os.Getenv("TS_STATS") == "1"
 
 func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter) error {
 	// Increment active streams counter
@@ -87,16 +73,28 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 		http.Error(resp, err.Error(), http.StatusForbidden)
 		return err
 	}
-	// Create reader with context for timeout
-	reader := t.NewReader(file)
+	// The request context must reach the underlying blocked torrent read.
+	// ServeContent cannot observe a disconnected client while waiting for Read.
+	reader := t.NewReaderContext(req.Context(), file)
 	if reader == nil {
 		// NewReader returns nil only for a torrent closed after the GotInfo check above
 		err := errors.New("cannot create torrent reader")
 		http.Error(resp, err.Error(), http.StatusServiceUnavailable)
 		return err
 	}
-	// Ensure reader is always closed
-	defer t.CloseReader(reader)
+	// Keep normal close/drain ownership in the handler.
+	if streamLifecycleStats {
+		hash := t.Hash().HexString()
+		started := time.Now()
+		log.Printf("[STREAM lifecycle] reader=%p hash=%s file=%d event=open", reader, hash, fileID)
+		defer func() {
+			closing := time.Now()
+			t.CloseReader(reader)
+			log.Printf("[STREAM lifecycle] reader=%p hash=%s file=%d event=close request_err=%v elapsed=%s close_elapsed=%s", reader, hash, fileID, req.Context().Err(), time.Since(started), time.Since(closing))
+		}()
+	} else {
+		defer t.CloseReader(reader)
+	}
 
 	if sets.BTsets.ResponsiveMode {
 		reader.SetResponsive()
@@ -156,21 +154,6 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 	if req.Header.Get("Range") != "" {
 		resp.Header().Set("Accept-Ranges", "bytes")
 	}
-	// // Create a context with timeout if configured
-	// ctx := req.Context()
-	// if streamTimeout > 0 {
-	// 	var cancel context.CancelFunc
-	// 	ctx, cancel = context.WithTimeout(ctx, time.Duration(streamTimeout)*time.Second)
-	// 	defer cancel()
-	// }
-	// // Update request with new context
-	// req = req.WithContext(ctx)
-	// // Handle client disconnections better
-	// wrappedResp := &contextResponseWriter{
-	// 	ResponseWriter: resp,
-	// 	ctx:            ctx,
-	// }
-	// http.ServeContent(wrappedResp, req, file.Path(), time.Unix(t.Timestamp, 0), reader)
 
 	http.ServeContent(resp, req, file.Path(), time.Unix(t.Timestamp, 0), newBufferedStreamReader(reader, 1<<20))
 

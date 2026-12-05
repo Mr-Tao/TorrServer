@@ -1,6 +1,7 @@
 package torrstor
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -697,6 +698,11 @@ func (c *Cache) isIdInFileBE(ranges []Range, id int) bool {
 
 func (c *Cache) NewReader(file *torrent.File) *Reader {
 	return newReader(file, c)
+}
+
+// NewReaderContext also cancels blocked reads when the caller's context ends.
+func (c *Cache) NewReaderContext(ctx context.Context, file *torrent.File) *Reader {
+	return newReaderContext(ctx, file, c)
 }
 
 func (c *Cache) GetUseReaders() int {

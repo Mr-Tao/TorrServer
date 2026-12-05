@@ -1,6 +1,7 @@
 package torr
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"strconv"
@@ -341,11 +342,14 @@ func (t *Torrent) Length() int64 {
 }
 
 func (t *Torrent) NewReader(file *torrent.File) *torrstor.Reader {
+	return t.NewReaderContext(context.Background(), file)
+}
+
+func (t *Torrent) NewReaderContext(ctx context.Context, file *torrent.File) *torrstor.Reader {
 	if t.Stat == state.TorrentClosed {
 		return nil
 	}
-	reader := t.cache.NewReader(file)
-	return reader
+	return t.cache.NewReaderContext(ctx, file)
 }
 
 func (t *Torrent) CloseReader(reader *torrstor.Reader) {
